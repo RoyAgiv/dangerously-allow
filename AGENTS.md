@@ -1,3 +1,3 @@
 # Agent instructions
 
-For owner-scoped engineering, apply the [canonical HYDE fleet policy and core engineering principles](https://github.com/RoyAgiv/HYDE-OS/blob/main/docs/agents/HYDE_FLEET_AGENT_POLICY.md), synchronized locally in `~/AGENTS.md`. Use these as decision-making principles, not new approval or process gates. Preserve genuine access boundaries and applicable project-specific requirements.
+Owner-scoped engineering follows [canonical HYDE fleet policy and core engineering principles](https://github.com/RoyAgiv/HYDE-OS/blob/main/docs/agents/HYDE_FLEET_AGENT_POLICY.md), synced to `~/AGENTS.md`. Apply as principles without adding approval or process gates. Preserve actual access boundaries and applicable project requirements.

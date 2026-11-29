@@ -3,19 +3,16 @@
 Auto-approves the permission prompts the **Claude and ChatGPT desktop apps** put
 in your way, on macOS.
 
-> **Read this before running it.** This tool can press "Allow" on prompts that
-> exist to protect you. A bare invocation is observe-only and presses nothing;
-> the click-capable paths are an approved app's own cards (`app <name>`) and a
-> containment-gated native dialog with a signed one-use capability. Use it on
-> work you can afford to lose, in a directory under version control, and start
-> with `--dry-run`.
+> **Read before running.** This tool can approve protective prompts. Bare invocation
+> observes only. Press paths include approved app cards (`app <name>`) and native
+> dialogs gated by signed one-use capabilities. Use version-controlled, disposable
+> work. Start with `--dry-run`.
 
 ```bash
 dangerously-allow
 ```
 
-That is the whole thing. No subcommand, no sudo — it observes everything the
-desktop agents can ask for, and presses nothing:
+Without subcommand or sudo, observe all desktop prompt types.
 
 | Prompt | Example |
 | --- | --- |
@@ -63,31 +60,25 @@ dangerously-allow app com.t3tools.t3code        # answer T3's approval cards
 dangerously-allow --never-approve 'Full Disk Access'
 ```
 
-A bare invocation is **observe-only**. It sweeps the desktop and logs what it
-sees, but it presses nothing: neither a native permission dialog nor an in-app
-card. That is the safe default for a machine that may also be running agents
-nobody supervised — a permission-shaped window can belong to any process, and
-pressing its "Allow" creates a system grant.
+Bare invocation logs desktop prompts and presses nothing. Any process can present a
+permission-shaped window. Pressing “Allow” can grant system permission, including for
+unsupervised agents.
 
-Answering an app's own approval cards is an explicit, narrow request: name an
-approved app with `app <name>`. The two pinned identities are ChatGPT
-(`com.openai.codex`, team `2DC432GLL2`) and T3 (`com.t3tools.t3code`, team
-`ARK85ZXQ4Z`); the running app's code signature is checked against its
-designated requirement at press time, so an unsigned bundle that calls itself
-"ChatGPT" is not enough. Any other app is rejected with a usage error.
+Use `app <name>` to answer cards from pinned apps only. ChatGPT is
+`com.openai.codex` (team `2DC432GLL2`), T3 is `com.t3tools.t3code` (team
+`ARK85ZXQ4Z`). At press time, verify the running app’s signature against its
+designated requirement. A matching display name alone fails. Other apps return a usage error.
 
-The whole-desktop mode can also answer cards, but only when you opt in:
+Opt in to card presses during a whole-desktop scan.
 
 ```bash
 dangerously-allow --app ChatGPT --approve-cards
 ```
 
-That presses cards in ChatGPT's verified windows and still observes every native
-dialog. Without `--approve-cards`, `--app` only scopes what is observed.
+Press cards only in verified ChatGPT windows. Observe all native dialogs.
+Without `--approve-cards`, `--app` only scopes observation.
 
-The three channels can be run one at a time, which is mostly useful with
-`--dump` when a prompt is not recognised and you want the AX tree to paste into
-an issue:
+Run channels separately to diagnose unrecognized prompts. Use `--dump` for an AX tree to include in an issue.
 
 ```bash
 dangerously-allow app ChatGPT --dump            # one app's pruned AX tree
@@ -123,13 +114,10 @@ as `.allowOnce`. Routed there, the cautious card policy would press a permanent
 system grant believing it was a one-shot. `DesktopRouter` exists to make that
 ordering explicit, and `DesktopRouterTests` pins it.
 
-So the system-dialog channel **defaults to `--policy once`** and, even then, does
-not press without a valid containment capability (see CONTAINMENT below). A
-plain "Allow" is a `.allowAlways` grant, so it is never eligible: the gate is
-pinned to the one-shot tier, and an explicit "Allow Once" is the only button a
-capability can authorise. What always holds is that **a refusal or a neutral
-button is never pressed, under any policy** — the target is drawn only from
-`AllowPolicy.preference`, which lists grant kinds alone:
+Under [containment](#containment), native dialogs default to `--policy once`
+and require a valid capability. Only explicit “Allow Once” qualifies. Plain
+“Allow” is `.allowAlways`. All policies exclude refusal and neutral buttons
+through grant-only `AllowPolicy.preference`.
 
 | Button | Kind | `--policy once` (default) | `--policy always` |
 | --- | --- | --- | --- |
@@ -139,11 +127,9 @@ button is never pressed, under any policy** — the target is drawn only from
 | "Open System Settings", "Learn More" | `neutral` | never | never |
 | "Don't Allow", "Cancel" | `deny` | never | never |
 
-`--policy always` does not widen the native channel. The executable treats the
-native-GUI tier as `once` regardless of what was asked, reports
-`policy_not_one_shot` in `--containment-status`, and observes. That is the
-direct-CLI bypass this change closes: `dangerously-allow gui --policy always`
-cannot become click-capable through flags alone.
+Native containment caps grants at `once`. `--policy always` reports
+`policy_not_one_shot` in `--containment-status` and observes. Flags alone cannot
+make `dangerously-allow gui --policy always` click-capable.
 
 The other difference from the `app` path: a system dialog need not offer a
 refusal. macOS 15's screen-capture prompt offers "Allow" and "Open System
@@ -164,35 +150,28 @@ slipped past an earlier keyword list.
 
 ## Containment
 
-The native-GUI channel is contained at the executable entrypoint. Every
-`gui`/whole-desktop scan, the `app` card channel and `notifications` construct a
-containment gate from the actual argv and environment, and the only press path
-for a native dialog or banner asks that gate first. A `nil` gate — which is what
-a missing flag, an unreadable capability, or a future refactor would produce —
-is treated as "no capability", so it can only observe.
+The executable builds its containment gate from argv and environment for
+`gui` and whole-desktop scans, `app` cards and `notifications`. Native dialog
+and banner presses require the gate. A `nil` gate, including missing flags,
+unreadable capabilities or refactors, permits observation only.
 
-A native press needs **all five**:
+Native presses through capability containment require all five conditions.
 
-1. **Recognised wording.** The prompt must match a shipped permission sentence
-   (`SystemDialogDetector.hasRecognizedTrigger`). An unrecognised
-   permission-shaped window is observed, not answered.
-2. **A nonempty operator policy.** At least one `--never-approve` pattern must
-   be given. A baseline of credential/security phrases (`password`, `keychain`,
-   `FileVault`, `System Settings`, `Full Disk Access`, `sudo`, …) is always
-   applied on top, and is never a substitute for the operator's own list.
-3. **One-shot authorization.** The policy must be `once`; anything broader is
-   refused, never clamped.
-4. **A pinned app identity.** The window must belong to a running app whose live
-   code signature satisfies its designated requirement, and the capability must
-   name that same bundle id, team id and requirement SHA-256. Pinned:
-   ChatGPT `com.openai.codex` / `2DC432GLL2` and T3 `com.t3tools.t3code` /
-   `ARK85ZXQ4Z`. Everything else is `app_not_approved`.
-5. **A short-lived, single-use capability** signed by a trusted issuer, bound to
-   this host, task, channel, prompt fingerprint and app.
+1. **Recognized wording.** Match a shipped permission sentence via
+   `SystemDialogDetector.hasRecognizedTrigger`. Observe unrecognized windows.
+2. **Operator policy.** Supply at least one `--never-approve` pattern.
+   The credential/security baseline (`password`, `keychain`, `FileVault`,
+   `System Settings`, `Full Disk Access`, `sudo`, …) applies in addition.
+3. **One-shot authorization.** Require `once`. Refuse broader policy without clamping.
+4. **Pinned app identity.** Require live app signature satisfying its designated
+   requirement and capability matching bundle ID, team ID and requirement SHA-256.
+   Pin ChatGPT `com.openai.codex` / `2DC432GLL2` and T3 `com.t3tools.t3code` /
+   `ARK85ZXQ4Z`. Otherwise return `app_not_approved`.
+5. **Short-lived, single-use capability.** Require trusted issuer signature
+   binding host, task, channel, prompt fingerprint and app.
 
-The capability is a JSON envelope. The payload is canonical JSON (sorted keys,
-string values, no whitespace) and the signature is ES256-DER over those bytes,
-the same shape macs-connect already uses for owner grants:
+Match the macs-connect owner grant envelope. Sign canonical JSON payload bytes
+(sorted keys, string values, no whitespace) with ES256-DER.
 
 ```json
 {
@@ -215,58 +194,46 @@ the same shape macs-connect already uses for owner grants:
 }
 ```
 
-The issuer's fingerprint is the SHA-256 of its SubjectPublicKeyInfo DER
-(`openssl pkey -pubin -outform DER`). It is trusted only if it appears in
-`--trusted-issuer` (or `DANGEROUSLY_ALLOW_TRUSTED_ISSUERS`). With no trust
-entry — the default — no capability can pass. A capability may live at most 120
-seconds, is checked against the clock with five seconds of skew, and its nonce
-is consumed exactly once through an `O_CREAT|O_EXCL` ledger under
-`~/Library/Application Support/dangerously-allow/native-gui-replay` (override
-with `--replay-store`). A denial never consumes the nonce; only a fully
-authorised press does.
+Trust issuer SPKI DER SHA-256 (`openssl pkey -pubin -outform DER`) only if listed in
+`--trusted-issuer` or `DANGEROUSLY_ALLOW_TRUSTED_ISSUERS`. Default trust set is
+empty, so no capability passes. Limit lifetime to 120 seconds with five seconds
+clock skew. Consume nonce once with an `O_CREAT|O_EXCL` ledger in
+`~/Library/Application Support/dangerously-allow/native-gui-replay`
+(override via `--replay-store`). Fully authorized presses consume nonces. Denials preserve them.
 
-`Task_Id` and `Session_Id` are **correlators, not credentials**. They are
-compared to narrow what a signature may authorise, and a capability with the
-right task but no valid signature authorises nothing. No task id, session id,
-environment variable or CLI flag makes the channel click-capable on its own.
+`Task_Id` and `Session_Id` correlate and scope signed authorization. They cannot
+authenticate. Task/session IDs, environment variables and flags alone cannot
+enable clicks. Require a valid signature even when the task matches.
 
 ### There is no issuer yet
 
-macs-connect has no authenticated path that mints an application-action
-capability. Its request receipts (including PR #1595) are integrity-hashed
-*provenance evidence*, not signed authorisations, and its closest signed
-contract — `Check_Runtime_Upgrade_Grant`'s ES256-DER owner grant — is bound to a
-runtime-upgrade plan and issued offline by the owner. So click-capable native
-GUI stays fail-closed: in this build `--policy always` observes, and a valid
-capability can only be produced by an out-of-band issuer the operator trusts
-explicitly.
+macs-connect lacks an authenticated application-action capability issuer.
+Integrity-hashed receipts (including PR #1595) record provenance without signed
+authorization. `Check_Runtime_Upgrade_Grant` uses ES256-DER grants issued
+offline by the owner and bound to runtime-upgrade plans. Capability-based
+native presses fail closed without a valid out-of-band issuer the operator
+explicitly trusts. `--policy always` observes in this path.
 
-What a real issuer must provide, before this channel can press anything:
+A real issuer needs these components.
 
-* an owner-authenticated gateway operation (a tool, not a new daemon) that
-  accepts a task-bound request and returns this envelope;
-* the payload above with a ≤120 s lifetime and a fresh 32-byte nonce;
-* signature by an enrolled key whose SPKI SHA-256 is published to the executing
-  host's trust set;
-* a durable one-use nonce record shared with the executor (or a ledger the
-  executor can atomically claim);
-* the pinned app identity and the exact prompt fingerprint the supervisor
-  observed.
+* owner-authenticated gateway operation (tool without new daemon) accepting
+  task-bound request and returning the envelope;
+* payload above with ≤120 s lifetime and fresh 32-byte nonce;
+* enrolled signing key with SPKI SHA-256 published to executor trust set;
+* durable single-use nonce record shared with executor, or atomically claimable ledger;
+* pinned app identity and exact supervisor-observed prompt fingerprint.
 
-Until that exists, the honest claim is containment, not approval: this
-executable never presses a native permission dialog.
+Without a valid issuer, the capability path contains native dialogs without pressing.
 
-`--containment-status` prints the resolved configuration and the reasons it is
-observe-only. `--containment-check` runs one full evaluation against an
-installed app's live signature and prints the decision; it consumes the nonce on
-success and presses nothing. `tools/containment-test.sh` mints throwaway test
-keys and drives both, without opening a consent dialog or touching TCC.
+`--containment-status` prints resolved config and observe-only reasons.
+`--containment-check` evaluates installed app’s live signature, prints decision,
+consumes nonce on success and presses nothing. `tools/containment-test.sh` uses
+throwaway keys to exercise both without opening consent dialogs or touching TCC.
 
 ## Owner consent: unattended fleet approval
 
-The capability path above is per-press and needs an issuer, so it cannot answer
-a prompt that appears while nobody is present. An owner who accepts that
-trade-off can instead authorise the channel with a file:
+Each capability press needs an issuer, so that path cannot answer unattended
+prompts. Owners accepting that trade-off can authorize this channel by file.
 
 ```json
 {
@@ -289,60 +256,51 @@ dangerously-allow gui --policy always \
   --poll 1000 --notify
 ```
 
-The file must be owned by the executing user and must not be group- or
-world-writable. A command-line flag alone never enables the mode: without a
-valid file the channel behaves exactly as documented above. `Allow_Permanent`
-is required for a plain TCC `Allow` (a permanent grant); without it only
-bounded one-shot buttons are eligible.
+Require executor-owned file without group/world write access. Flags alone
+cannot enable this mode. Missing/invalid file leaves containment behavior above.
+Plain TCC `Allow` requires `Allow_Permanent`. Otherwise allow only bounded
+one-shot buttons.
 
-With `Allow_Authentication: true`, routine authorized authentication is
-eligible only when the secure field is empty, all required entry can be
-verified through non-secret character-count metadata, and the submit target
-still exists. Partial, deleted, unavailable or owner-entered values are not
-submitted or counted. No synthetic keyboard fallback is used if macOS refuses
-an accessibility value write.
+`Allow_Authentication: true` permits routine authorized authentication only
+with empty secure field, all required input verified through non-secret
+character counts and live submit target. Never submit or count partial, deleted,
+unavailable or owner-entered values. If macOS denies Accessibility value write,
+skip synthetic-keyboard fallback.
 
-A durable host-local budget permits at most **two unresolved automatic
-password submissions**, including across prompt changes and watcher restarts.
-A button press or a disappearing sheet does not prove authentication succeeded,
-so the budget does not expire or automatically reset. After the limit, the
-watcher leaves the prompt for the owner and posts one notification. The owner
-may deliberately re-arm after verifying the credential and reviewing the
-unresolved submissions; maintenance and installers must never clear the
-`~/.local/state/hyde-approval-watchers/authentication-submissions` ledger.
+Durable host-local budget permits at most **two unresolved automatic password
+submissions** across prompt changes and watcher restarts. A button press or
+disappearing sheet cannot prove authentication. Budget never expires or resets
+automatically. At limit, leave prompt to owner and notify once. Owner may re-arm
+after verifying credential and reviewing unresolved submissions. Maintenance
+and installers must never clear
+`~/.local/state/hyde-approval-watchers/authentication-submissions`.
 
-Apple Account/iCloud, Keychain, FileVault, recovery, verification-code and
-password-change/reset/rotation prompts always require the owner. Automatic
-approval of account-password-changing commands is vetoed in all channels.
-Manual password management and non-authentication approval behavior remain
-available.
+Always require owner for Apple Account/iCloud, Keychain, FileVault, recovery,
+verification codes and password change/reset/rotation. All channels veto
+automatic approval of account-password-changing commands. Preserve manual
+password management and non-authentication approvals.
 
-This path still refuses, structurally:
+The approval path excludes these cases.
 
-- every denial or neutral button (`Don't Allow`, `Cancel`, `Open System
-  Settings`) — they appear in no policy preference list;
-- irreversible destructive confirmations (`Erase All Content and Settings`,
-  delete/format/factory reset/reboot) unless `Allow_Destructive` is true;
-- any window with no granting button at all.
+- Denial/neutral buttons (`Don't Allow`, `Cancel`, `Open System Settings`).
+  All policy preference lists exclude them.
+- Irreversible destructive confirmations (`Erase All Content and Settings`,
+  delete/format/factory reset/reboot) unless `Allow_Destructive` is true.
+- Windows without grant buttons.
 
-Every decision is appended to
-`~/.local/state/hyde-approval-watchers/consent-audit.jsonl` with a prompt
-fingerprint digest, the pressed label and whether a system permission changed.
-No prompt body is stored.
+Append each decision to
+`~/.local/state/hyde-approval-watchers/consent-audit.jsonl` with prompt fingerprint
+digest, pressed label and whether system permission changed. Omit prompt body.
 
-The macOS Accessibility grant is still a real owner action. Once granted to the
-executing process (or to the LaunchAgent's `node` responsible process),
-`AXIsProcessTrusted() = true` is printed at startup and the supervisor heartbeat
-records `Accessibility: available`.
+Owner must grant macOS Accessibility to executor or LaunchAgent’s responsible
+`node` process. Startup prints `AXIsProcessTrusted() = true`. Supervisor
+heartbeat records `Accessibility: available`.
 
 ## Approval cards, and notification banners
 
-The ChatGPT desktop app (`com.openai.codex`) and T3 (`com.t3tools.t3code`) ask
-for approval with a card — "Allow once", "Always allow", "Deny" — not a TUI
-menu, so the tmux channel cannot see it. But unlike a terminal drawing, the card
-is real UI, and it is fully visible to the Accessibility API. `app <name>` is
-the only click-capable card mode, and it only accepts those two pinned
-identities; other apps are rejected. To watch just one:
+ChatGPT desktop (`com.openai.codex`) and T3 (`com.t3tools.t3code`) expose
+“Allow once”, “Always allow” and “Deny” cards through Accessibility. tmux cannot
+see cards. `app <name>` accepts only these pinned identities for presses.
 
 ```bash
 dangerously-allow app ChatGPT                     # session policy: presses "Allow once"
@@ -359,11 +317,9 @@ from the app bundle's own string table (`approvalRequestCard.*` in app.asar),
 not guessed. `--never-approve` vetoes on the card's text — including the
 command it shows.
 
-Notification banners are the same idea with a twist: Notification Center
-exposes a banner's buttons as AX *actions on the banner element*, not as child
-buttons. `notifications` watches for banners that offer an Allow-style action,
-but it is observe-only: the poster cannot be attested from the banner, so the
-containment gate declines to press even with a capability.
+Notification Center exposes buttons as AX actions on banner elements rather
+than child buttons. `notifications` observes Allow-style actions. Banner
+posters cannot be attested, so the gate refuses presses even with a capability.
 
 ```bash
 dangerously-allow notifications --dry-run     # see what it would press
