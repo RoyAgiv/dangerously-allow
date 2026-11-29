@@ -124,10 +124,9 @@ enum AXScanner {
         /// read. They are reported once and left for a human; no coordinate
         /// click is ever synthesised for an unreadable grant sheet.
         private var reportedUnreadableOwnerReview: Set<String> = []
-        /// Authentication sheets answered lately, keyed by the surface and its
-        /// buttons rather than by wording: a sheet that keeps reappearing is a
-        /// failing credential, and pressing it forever cannot fix that.
-        private var authAttempts = AuthenticationAttempts()
+        /// Shared durable budget for completed automatic password submissions.
+        private let authAttempts = AuthenticationAttempts()
+        private var reportedAuthenticationHold = false
         /// Windows already reported under --verbose, so a 2 Hz poll does not
         /// reprint the same unrecognised dialog forever.
         private var reported: Set<String> = []
@@ -143,7 +142,6 @@ enum AXScanner {
         /// anything.
         func pass() -> Bool {
             var seen: Set<String> = []
-            var seenAuth: Set<String> = []
             var pressed = false
             let started = Date()
             var scanned = 0
@@ -216,8 +214,11 @@ enum AXScanner {
                             continue
                         }
                         seen.insert(dialog.fingerprint)
-                        if dialog.passwordField != nil || dialog.passwordMethodOption != nil {
-                            seenAuth.insert(authKey(name, dialog))
+                        if !opts.dryRun, opts.ownerConsent != nil,
+                           dialog.passwordField != nil || dialog.passwordMethodOption != nil,
+                           !authAttempts.canSubmit() {
+                            reportAuthenticationHold(dialog, appName: name)
+                            continue
                         }
                         guard handled.insert(dialog.fingerprint).inserted else { continue }
                         if handle(dialog, appName: name, pid: app.processIdentifier) {
@@ -235,7 +236,6 @@ enum AXScanner {
                 }
             }
             handled.formIntersection(seen)
-            authAttempts.keepOnly(seenAuth)
             return pressed
         }
 
@@ -360,23 +360,6 @@ enum AXScanner {
                 }
             }
 
-            // An authentication sheet that keeps coming back means the press
-            // is not taking (wrong field, rejected credential, withheld
-            // secret). Retrying cannot help, and the old sweep did exactly
-            // that — once per second, indefinitely.
-            let isAuthentication = dialog.passwordField != nil
-                || dialog.passwordMethodOption != nil
-            if isAuthentication, !authAttempts.allow(authKey(appName, dialog)) {
-                Log.warn("  authentication sheet returned \(authAttempts.limit) times — leaving for a human")
-                if opts.notify { Notify.post("Authentication in \(appName) needs the owner") }
-                opts.consentAudit?.record(
-                    app: appName, bundleID: nil, fingerprint: dialog.fingerprint,
-                    target: dialog.target?.label ?? "", kind: "authentication", host: opts.host,
-                    outcome: "auth_retry_exhausted"
-                )
-                return false
-            }
-
             // A Touch ID prompt carries no password field until its
             // "Use Password…" switch is pressed. That press grants nothing; it
             // only reveals the fields the next sweep fills.
@@ -434,12 +417,21 @@ enum AXScanner {
             return false
         }
 
-        /// Stable identity of an authentication surface: the app plus its
-        /// buttons. Wording is deliberately excluded — it changes with field
-        /// values and error text, which would defeat the retry bound.
-        private func authKey(_ appName: String, _ dialog: DetectedSystemDialog) -> String {
-            appName + "\u{a7}"
-                + dialog.options.map(\.label).sorted().joined(separator: "|")
+        /// A repeated sheet after two completed submissions (or unreadable
+        /// budget state) is owner work, not a third retry. Report once even
+        /// when the dialog fingerprint does not change.
+        private func reportAuthenticationHold(_ dialog: DetectedSystemDialog, appName: String) {
+            guard !reportedAuthenticationHold else { return }
+            reportedAuthenticationHold = true
+            Log.warn("  automatic authentication paused — two unresolved submissions or unavailable budget; leaving for the owner")
+            if authAttempts.claimOwnerNotice() != false {
+                Notify.post("Automatic authentication paused. Please review the password prompt yourself.")
+            }
+            opts.consentAudit?.record(
+                app: appName, bundleID: nil, fingerprint: dialog.fingerprint,
+                target: dialog.target?.label ?? "", kind: "authentication", host: opts.host,
+                outcome: "auth_retry_exhausted"
+            )
         }
 
         /// "Use Password…" on a Touch ID sheet. Pressing it grants nothing and
@@ -470,6 +462,12 @@ enum AXScanner {
                 neverApprove: consent.vetoPatterns(operatorPatterns: opts.neverApprove)
             ) {
                 Log.warn("REFUSING — password method matches --never-approve /\(blocked)/")
+                return false
+            }
+            // Method selection does not consume a password submission.
+            // Never switch methods once the shared budget is exhausted.
+            if !opts.dryRun, !authAttempts.canSubmit() {
+                reportAuthenticationHold(dialog, appName: appName)
                 return false
             }
             Log.info("  -> pressing \"\(method.label)\" to reveal the password fields")
@@ -561,6 +559,21 @@ enum AXScanner {
                     )
                     return false
                 }
+                guard authAttempts.canSubmit() else {
+                    reportAuthenticationHold(dialog, appName: appName)
+                    return false
+                }
+                // Never overwrite an owner's entry or guess whether another
+                // required field is complete. Use only character-count metadata.
+                guard dialog.secureFields.count == 1,
+                      tree.characterCount(field) == 0,
+                      dialog.fields.filter({ $0 != field }).allSatisfy({
+                          (tree.characterCount($0) ?? 0) > 0
+                      }) else {
+                    Log.warn("  authentication fields incomplete or already populated — leaving for the owner")
+                    if opts.notify { Notify.post("Please complete the authentication prompt yourself.") }
+                    return false
+                }
                 guard let secret = consent.resolveSecret() else {
                     // Pressing a grant with an empty password can only fail,
                     // and a failed authentication sheet stays up, so the next
@@ -583,12 +596,30 @@ enum AXScanner {
                     )
                     return false
                 }
-                passwordsUsed = true
-                Log.info("  filled the authentication field from the configured secret command")
-                // Let the sheet observe the value before the grant press.
+                // AX acceptance alone is not proof the full entry survived.
+                // A deleted, partial or unreadable entry must not be submitted
+                // or counted. Never read back the password itself.
                 usleep(150_000)
+                guard tree.characterCount(field) == secret.utf16.count,
+                      dialog.fields.filter({ $0 != field }).allSatisfy({
+                          (tree.characterCount($0) ?? 0) > 0
+                      }),
+                      tree.isPressable(target.id) else {
+                    Log.warn("  authentication entry or submit target could not be verified — not submitting")
+                    if opts.notify { Notify.post("Authentication needs the owner; no submission was counted.") }
+                    return false
+                }
+                guard authAttempts.reserveCompletedSubmission(
+                    entryVerified: true, targetAvailable: true
+                ) else {
+                    reportAuthenticationHold(dialog, appName: appName)
+                    return false
+                }
+                passwordsUsed = true
+                Log.info("  verified complete entry; reserved one automatic submission")
             } else if !dialog.fields.isEmpty {
-                Log.warn("  authentication sheet has no secure field — not typing the secret into a plain field")
+                Log.warn("  dialog has no secure field — leaving input and submission for the owner")
+                return false
             }
             guard let err = tree.press(target.id) else {
                 Log.error("  lost the button between scan and press — leaving it")

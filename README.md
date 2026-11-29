@@ -295,13 +295,27 @@ valid file the channel behaves exactly as documented above. `Allow_Permanent`
 is required for a plain TCC `Allow` (a permanent grant); without it only
 bounded one-shot buttons are eligible.
 
-With `Allow_Authentication: true` this path also answers password, Keychain,
-Touch ID-sheet, FileVault, Apple Account, sudo and administrator-authentication
-prompts, and `Allow_Any_Dialog: true` accepts any dialog-shaped window. A dialog
-with a text field is filled from `Secret_Command` before the grant button is
-pressed; the value is never logged. macOS secure-event input may still reject
-synthetic text in the most protected SecurityAgent fields, and Touch ID itself
-cannot be automated.
+With `Allow_Authentication: true`, routine authorized authentication is
+eligible only when the secure field is empty, all required entry can be
+verified through non-secret character-count metadata, and the submit target
+still exists. Partial, deleted, unavailable or owner-entered values are not
+submitted or counted. No synthetic keyboard fallback is used if macOS refuses
+an accessibility value write.
+
+A durable host-local budget permits at most **two unresolved automatic
+password submissions**, including across prompt changes and watcher restarts.
+A button press or a disappearing sheet does not prove authentication succeeded,
+so the budget does not expire or automatically reset. After the limit, the
+watcher leaves the prompt for the owner and posts one notification. The owner
+may deliberately re-arm after verifying the credential and reviewing the
+unresolved submissions; maintenance and installers must never clear the
+`~/.local/state/hyde-approval-watchers/authentication-submissions` ledger.
+
+Apple Account/iCloud, Keychain, FileVault, recovery, verification-code and
+password-change/reset/rotation prompts always require the owner. Automatic
+approval of account-password-changing commands is vetoed in all channels.
+Manual password management and non-authentication approval behavior remain
+available.
 
 This path still refuses, structurally:
 
