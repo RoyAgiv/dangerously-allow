@@ -74,37 +74,24 @@ final class AXTree {
 
     func isPressable(_ id: Int) -> Bool { pressables[id] != nil }
 
-    /// Put `text` into a field from the current tree. Secure password fields
-    /// normally refuse a direct value write and are protected by secure event
-    /// input, so this tries the value attribute, then focused Unicode events,
-    /// and reports whether either path was accepted. The caller logs the
-    /// outcome; the secret itself is never logged.
+    /// Read only non-secret length metadata. A protected field may refuse
+    /// this attribute; unknown is not proof of an empty or complete entry.
+    func characterCount(_ id: Int) -> Int? {
+        guard let element = textFields[id],
+              let value = attribute(element, "AXNumberOfCharacters") as? NSNumber,
+              value.intValue >= 0 else { return nil }
+        return value.intValue
+    }
+
+    /// Only write an empty field through the supported AX attribute. Do not
+    /// synthesize a fallback sequence when macOS refuses the write: accepted
+    /// keyboard events are not proof that secure input received every character.
     func typeInto(_ id: Int, text: String, pid: pid_t) -> Bool {
-        guard let element = textFields[id], !text.isEmpty else { return false }
-        _ = AXUIElementSetAttributeValue(
-            element, kAXFocusedAttribute as CFString, kCFBooleanTrue
-        )
-        usleep(80_000)
-        if AXUIElementSetAttributeValue(
+        guard let element = textFields[id], !text.isEmpty,
+              characterCount(id) == 0 else { return false }
+        return AXUIElementSetAttributeValue(
             element, kAXValueAttribute as CFString, text as CFString
-        ) == .success {
-            return true
-        }
-        guard let source = CGEventSource(stateID: .combinedSessionState) else { return false }
-        var units = Array(text.utf16)
-        for index in units.indices {
-            var unit = units[index]
-            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-            else { continue }
-            down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
-            up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
-            down.postToPid(pid)
-            up.postToPid(pid)
-            usleep(8_000)
-        }
-        units.removeAll()
-        return true
+        ) == .success
     }
 
     /// nil when the element is gone from the table — the tree moved on.

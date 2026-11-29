@@ -52,11 +52,16 @@ public enum PromptDetector {
         return cursor < target ? .down : .up
     }
 
+    /// Unattended approvals must never authorize a Mac account password
+    /// change, reset or rotation. This is an executable veto, not an optional
+    /// setting; manual owner-initiated password management remains available.
+    public static let unattendedPasswordChangeBlock = #"(?i)(\b(?:change|reset|rotate|replace)\s+(?:(?:your|the|mac(?:os)?|login|account|user)\s+){0,4}(?:password|passphrase|passcode)\b|\b(?:password|passphrase|passcode)[ -]+(?:reset|rotation|change)\b|\bsysadminctl\b[^\r\n]*-resetPasswordFor\b|\bdscl\b[^\r\n]*-passwd\b|(?:^|[\s;|&])(?:/usr/bin/|/bin/)?passwd(?:\s|$)|\bhyde-rotate-login-password(?:\.cjs)?\b)"#
+
     /// Returns the first `neverApprove` pattern that matches the screen, if any.
     /// Patterns are case-insensitive regexes matched against the whole pane.
     public static func blockingPattern(screen: String, neverApprove: [String]) -> String? {
         let flat = ScreenParser.stripANSI(screen)
-        for pattern in neverApprove {
+        for pattern in [unattendedPasswordChangeBlock] + neverApprove {
             guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
             else { continue }
             let range = NSRange(location: 0, length: (flat as NSString).length)

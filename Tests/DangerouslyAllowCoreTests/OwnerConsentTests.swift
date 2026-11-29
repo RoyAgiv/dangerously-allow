@@ -84,7 +84,7 @@ final class OwnerConsentTests: XCTestCase {
         enabled["Allow_Authentication"] = true
         let allowed = try OwnerConsent.load(path: try write(enabled))
             .vetoPatterns(operatorPatterns: [])
-        for text in ["Enter your password", "Touch ID required", "Keychain access"] {
+        for text in ["Enter your password", "Touch ID required"] {
             XCTAssertNil(PromptDetector.blockingPattern(screen: text, neverApprove: allowed),
                          "owner enabled authentication: \(text)")
         }
@@ -390,4 +390,42 @@ final class OwnerConsentTests: XCTestCase {
             dialog: dialog, bundleID: "com.example.app", triggerRecognized: false
         ))
     }
+    func testOwnerOnlyRecoveryAndPasswordChangesCannotBeAutomaticallyApproved() throws {
+        var enabled = validObject()
+        enabled["Allow_Authentication"] = true
+        enabled["Allow_Any_Dialog"] = true
+        enabled["Allow_Destructive"] = true
+        let consent = try OwnerConsent.load(path: try write(enabled))
+        let vetoes = consent.vetoPatterns(operatorPatterns: [])
+        for prompt in [
+            "Sign in to your Apple Account",
+            "Enter the previous Mac password to sync iCloud",
+            "Keychain login_renamed_1 wants its password",
+            "FileVault recovery key",
+            "Enter verification code",
+            "Forgot your password?",
+            "Enter new password",
+            "Change Password",
+            "Reset password",
+            "Reset End-to-End Encrypted Data",
+        ] {
+            XCTAssertNotNil(PromptDetector.blockingPattern(screen: prompt, neverApprove: vetoes), prompt)
+            XCTAssertFalse(OwnerConsent.isTrustedSecretDialog(
+                bundleID: "com.apple.systempreferences", text: prompt), prompt)
+        }
+        for command in [
+            "sysadminctl -resetPasswordFor user -newPassword -",
+            "dscl . -passwd /Users/user",
+            "/usr/bin/passwd user",
+            "node hyde-rotate-login-password.cjs",
+            "Change Password",
+        ] {
+            XCTAssertNotNil(PromptDetector.blockingPattern(screen: command, neverApprove: []), command)
+        }
+        XCTAssertNil(PromptDetector.blockingPattern(
+            screen: "Enter your password to make changes.", neverApprove: vetoes))
+        XCTAssertNil(PromptDetector.blockingPattern(
+            screen: "Allow node to access Documents", neverApprove: vetoes))
+    }
+
 }

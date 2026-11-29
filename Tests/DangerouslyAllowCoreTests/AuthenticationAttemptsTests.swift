@@ -2,60 +2,68 @@ import Foundation
 import XCTest
 @testable import DangerouslyAllowCore
 
-/// Failed authentication must stop, not loop. The watcher polls continuously,
-/// so a rejected credential on a sheet that stays up used to be pressed again
-/// every second, indefinitely. These tests pin the bound and its reset rules.
 final class AuthenticationAttemptsTests: XCTestCase {
-    func testAllowsTheConfiguredNumberOfAttemptsThenRefuses() {
-        var attempts = AuthenticationAttempts(limit: 3, window: 120)
-        let start = Date(timeIntervalSince1970: 1_000)
-        for index in 1...3 {
-            XCTAssertTrue(attempts.allow("System Settings\u{a7}Modify Settings|Cancel",
-                                         now: start.addingTimeInterval(Double(index))),
-                          "attempt \(index) must be allowed")
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("authentication-attempts-\(UUID().uuidString)")
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testOnlyTwoCompletedSubmissionsAcrossRestarts() {
+        let first = AuthenticationAttempts(directory: directory)
+        XCTAssertEqual(AuthenticationAttempts.defaultLimit, 2)
+        XCTAssertTrue(first.canSubmit())
+        XCTAssertTrue(first.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
+        let restarted = AuthenticationAttempts(directory: directory)
+        XCTAssertTrue(restarted.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
+        let next = AuthenticationAttempts(directory: directory)
+        XCTAssertFalse(next.canSubmit())
+        XCTAssertFalse(next.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
+    }
+
+    func testIncompleteEntryOrMissingTargetDoesNotConsumeBudget() {
+        let attempts = AuthenticationAttempts(directory: directory)
+        for _ in 0..<10 {
+            XCTAssertFalse(attempts.reserveCompletedSubmission(entryVerified: false, targetAvailable: true))
+            XCTAssertFalse(attempts.reserveCompletedSubmission(entryVerified: true, targetAvailable: false))
         }
-        XCTAssertFalse(attempts.allow("System Settings\u{a7}Modify Settings|Cancel",
-                                      now: start.addingTimeInterval(5)),
-                       "the fourth attempt must be refused")
+        XCTAssertTrue(attempts.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
+        XCTAssertTrue(attempts.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
+        XCTAssertFalse(attempts.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
     }
 
-    func testSeparateSurfacesHaveSeparateBudgets() {
-        var attempts = AuthenticationAttempts(limit: 1, window: 120)
-        let now = Date(timeIntervalSince1970: 2_000)
-        XCTAssertTrue(attempts.allow("System Settings\u{a7}Use Password…|Cancel", now: now))
-        XCTAssertFalse(attempts.allow("System Settings\u{a7}Use Password…|Cancel", now: now))
-        XCTAssertTrue(attempts.allow("System Settings\u{a7}Modify Settings|Cancel", now: now),
-                      "a different surface starts with a fresh budget")
+    func testOwnerNotificationIsDurableAndOneTime() {
+        let attempts = AuthenticationAttempts(directory: directory)
+        XCTAssertEqual(attempts.claimOwnerNotice(), true)
+        XCTAssertEqual(AuthenticationAttempts(directory: directory).claimOwnerNotice(), false)
     }
 
-    func testTheWindowResetsTheBudget() {
-        var attempts = AuthenticationAttempts(limit: 2, window: 120)
-        let start = Date(timeIntervalSince1970: 3_000)
-        XCTAssertTrue(attempts.allow("k", now: start))
-        XCTAssertTrue(attempts.allow("k", now: start.addingTimeInterval(1)))
-        XCTAssertFalse(attempts.allow("k", now: start.addingTimeInterval(2)))
-        XCTAssertTrue(attempts.allow("k", now: start.addingTimeInterval(123)),
-                      "a later prompt is not blocked by an old failure")
+    func testUnavailableOrInsecureStorageFailsClosed() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o755])
+        let attempts = AuthenticationAttempts(directory: directory)
+        XCTAssertFalse(attempts.canSubmit())
+        XCTAssertFalse(attempts.reserveCompletedSubmission(entryVerified: true, targetAvailable: true))
     }
 
-    func testDisappearedSurfacesLoseTheirCounters() {
-        var attempts = AuthenticationAttempts(limit: 1, window: 120)
-        let now = Date(timeIntervalSince1970: 4_000)
-        XCTAssertTrue(attempts.allow("old", now: now))
-        attempts.keepOnly(["current"])
-        XCTAssertTrue(attempts.allow("old", now: now),
-                      "a prompt that left the screen starts fresh when it returns")
-    }
-
-    func testResetForgetsOneOrEverySurface() {
-        var attempts = AuthenticationAttempts(limit: 1, window: 120)
-        let now = Date(timeIntervalSince1970: 5_000)
-        XCTAssertTrue(attempts.allow("a", now: now))
-        XCTAssertTrue(attempts.allow("b", now: now))
-        attempts.reset("a")
-        XCTAssertTrue(attempts.allow("a", now: now))
-        XCTAssertFalse(attempts.allow("b", now: now))
-        attempts.reset()
-        XCTAssertTrue(attempts.allow("b", now: now))
+    func testConcurrentWatchersCannotClaimAThirdSubmission() {
+        let lock = NSLock()
+        var granted = 0
+        DispatchQueue.concurrentPerform(iterations: 12) { _ in
+            if AuthenticationAttempts(directory: self.directory)
+                .reserveCompletedSubmission(entryVerified: true, targetAvailable: true) {
+                lock.lock()
+                granted += 1
+                lock.unlock()
+            }
+        }
+        XCTAssertLessThanOrEqual(granted, 2)
+        XCTAssertEqual(granted, 2)
+        XCTAssertFalse(AuthenticationAttempts(directory: directory).canSubmit())
     }
 }

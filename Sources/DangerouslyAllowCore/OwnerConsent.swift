@@ -16,9 +16,9 @@ import Foundation
 /// What this never does:
 /// * press a refusal or a neutral button (`Don't Allow`, `Cancel`, `Open System
 ///   Settings`) — those are structurally unreachable in `SystemDialogDetector`;
-/// * answer password, Keychain, Touch ID, FileVault, Apple Account, sudo or
-///   administrator-authentication prompts — the hard block below wins even when
-///   the operator's own `--never-approve` list does not mention them;
+/// * answer Apple Account, iCloud, Keychain, FileVault, verification-code or
+///   password-recovery/change prompts — these always require the owner.
+///   Other authorized authentication is subject to the durable submission budget;
 /// * press an arbitrary app window. A dialog qualifies only when it belongs to
 ///   a system consent host, or carries recognised consent wording *and* offers
 ///   a refusal/neutral way out.
@@ -28,6 +28,10 @@ public struct OwnerConsent: Equatable {
     /// Authentication wording. Applied only when the owner has not set
     /// `Allow_Authentication: true`; the fleet owner did.
     public static let authenticationBlock = #"(?i)(password|passphrase|keychain|credential|secret|private[ -]?key|touch[ -]?id|filevault|apple[ -]?(?:id|account)|\bsign[ -]?in\b|sudo|administrat(?:or|ion)|authenticate|authoriz|unlock|signing|system extension)"#
+
+    /// Account recovery uses distinct credentials and genuine user presence.
+    /// A Mac login password must never be tried against these prompts.
+    public static let ownerOnlyRecoveryBlock = #"(?i)(\b(?:apple[ -]?(?:id|account)|icloud|keychain|filevault|recovery key|verification code|two[- ]factor|two[- ]step)\b|\b(?:previous|old|new|confirm|repeat|re-enter|verify)\s+(?:mac(?:book)?(?:\s+login)?\s+|device\s+|account\s+)?(?:password|passcode|passphrase)\b|\bforgot(?:ten)?\b.{0,60}\b(?:password|passcode|passphrase)\b|reset end[- ]to[- ]end encrypted data)"#
 
     /// Destructive maintenance (delete/format a volume or folder, overwrite,
     /// reboot). Lifted by `Allow_Destructive: true`.
@@ -61,7 +65,9 @@ public struct OwnerConsent: Equatable {
     public static let authenticationWording = #"(?i)(password|passcode|administrator|administrator'?s name|authentication|authenticate|unlock|sign in|keychain|credential|sudo)"#
 
     public static func isTrustedSecretDialog(bundleID: String?, text: String) -> Bool {
-        guard let bundleID, trustedSecretHosts.contains(bundleID) else { return false }
+        guard let bundleID, trustedSecretHosts.contains(bundleID),
+              PromptDetector.blockingPattern(screen: text,
+                  neverApprove: [ownerOnlyRecoveryBlock]) == nil else { return false }
         return text.range(of: authenticationWording, options: .regularExpression) != nil
     }
 
@@ -172,7 +178,8 @@ public struct OwnerConsent: Equatable {
     /// The capability path's baseline list is deliberately not added here — it
     /// would silently re-refuse every authentication prompt the owner enabled.
     public func vetoPatterns(operatorPatterns: [String]) -> [String] {
-        var patterns = operatorPatterns + neverApprove + [OwnerConsent.catastrophicBlock]
+        var patterns = operatorPatterns + neverApprove
+            + [OwnerConsent.catastrophicBlock, OwnerConsent.ownerOnlyRecoveryBlock]
         if !allowAuthentication { patterns.append(OwnerConsent.authenticationBlock) }
         if !allowDestructive { patterns.append(OwnerConsent.destructiveBlock) }
         var seen = Set<String>()
