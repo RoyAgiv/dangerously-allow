@@ -1,5 +1,8 @@
 # dangerously-allow
 
+<p><img src="assets/logo.svg" width="72" height="72" alt="dangerously-allow project logo"></p>
+
+
 Auto-approves the permission prompts the **Claude and ChatGPT desktop apps** put
 in your way, on macOS.
 
